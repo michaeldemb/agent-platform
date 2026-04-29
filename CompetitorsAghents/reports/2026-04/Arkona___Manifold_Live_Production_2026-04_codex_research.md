@@ -1,0 +1,3 @@
+The report is saved here: [Arkona___Manifold_Live_Production_2026-04.md](/Users/michaeldemb/Library/CloudStorage/GoogleDrive-Michaeld@tagvs.com/My%20Drive/Claude/CompetitorsAghents/reports/2026-04/Arkona___Manifold_Live_Production_2026-04.md).
+
+It follows the requested structure, keeps the workflow scoped to `Live Production`, and includes inline public links on competitor-side claims. Where public documentation was thin, I labeled the point as unconfirmed or POC-only rather than filling gaps. The main unresolved areas are hard revenue estimates, some exact multiviewer operator details like tally/UMD depth, and public-cloud specifics for Arkona / Manifold.

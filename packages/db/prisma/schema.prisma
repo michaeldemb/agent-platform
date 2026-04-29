@@ -1,0 +1,350 @@
+// Agent Platform — Prisma schema
+// See: ~/.claude/plans/i-would-like-to-flickering-rose.md
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  // Reserved for v0.3+ vector memory:
+  // extensions = [pgvector(map: "vector")]
+}
+
+// =========================================================
+// Auth.js (NextAuth) — required shapes for PrismaAdapter
+// =========================================================
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  emailVerified DateTime?
+  name          String?
+  image         String?
+  passwordHash  String? // null for OAuth-only users
+  role          UserRole  @default(MEMBER)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts Account[]
+  sessions Session[]
+
+  authoredAgents    Agent[]
+  authoredSkills    SkillVersion[] @relation("SkillAuthor")
+  authoredPolicies  Policy[]
+  authoredWorkflows Workflow[]
+  startedJobs       Job[]
+}
+
+enum UserRole {
+  ADMIN
+  MEMBER
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// =========================================================
+// Platform domain
+// =========================================================
+
+// Registered tool capabilities (web_search, fs_read, fs_write, bash, http_fetch, ...)
+// Each agent declares which tools it may use; policies decide which are allowed at runtime.
+model Tool {
+  id          String   @id @default(cuid())
+  name        String   @unique // stable id used by agents/policies
+  displayName String
+  description String?
+  category    String // "search" | "fs" | "shell" | "http" | "custom"
+  schema      Json // JSON schema for the tool's input/output shape
+  enabled     Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  agents AgentTool[]
+}
+
+// Versioned instruction snippets — direct analog of current prompt_*.md files.
+// Skills compose into agents; pinning a version makes job runs reproducible.
+model Skill {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  displayName String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  versions SkillVersion[]
+  agents   AgentSkill[]
+}
+
+model SkillVersion {
+  id        String   @id @default(cuid())
+  skillId   String
+  version   Int
+  body      String   @db.Text // markdown / instruction body
+  changelog String?
+  authorId  String?
+  createdAt DateTime @default(now())
+
+  skill  Skill @relation(fields: [skillId], references: [id], onDelete: Cascade)
+  author User? @relation("SkillAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@unique([skillId, version])
+}
+
+// Policy = security + cost + runtime rules
+// Body shape is PolicyDocument (typed in @agent-platform/core).
+model Policy {
+  id        String      @id @default(cuid())
+  name      String      @unique
+  scope     PolicyScope
+  isDefault Boolean     @default(false) // true for the system-wide default
+  body      Json
+  authorId  String?
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  author User? @relation(fields: [authorId], references: [id], onDelete: SetNull)
+}
+
+enum PolicyScope {
+  SYSTEM
+  WORKSPACE // single workspace in v0; plumbed for future multitenancy
+  WORKFLOW
+  NODE
+}
+
+// Resolved + frozen policy at job-creation time. Editing source policies must NOT
+// retroactively alter a running job — same versioning pattern as code.
+model PolicySnapshot {
+  id        String   @id @default(cuid())
+  body      Json // resolved/merged PolicyDocument
+  createdAt DateTime @default(now())
+
+  jobs Job[]
+}
+
+// Agent template — the unit users define and reuse across workflows.
+model Agent {
+  id              String  @id @default(cuid())
+  name            String  @unique
+  displayName     String
+  description     String?
+  // Discriminated union persisted as JSON; see AgentExecutor in @agent-platform/core:
+  //   { kind: "cli", bin, args, envWhitelist, parser }
+  // | { kind: "sdk", provider: "anthropic" | "openai" | ..., model, options }
+  executor        Json
+  systemPrompt    String? @db.Text
+  // Optional partial PolicyDocument that overrides bits of the resolved policy
+  policyOverrides Json?
+
+  authorId  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  author User?        @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  tools  AgentTool[]
+  skills AgentSkill[]
+}
+
+model AgentTool {
+  agentId String
+  toolId  String
+  config  Json?
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  tool  Tool  @relation(fields: [toolId], references: [id], onDelete: Cascade)
+
+  @@id([agentId, toolId])
+}
+
+model AgentSkill {
+  agentId  String
+  skillId  String
+  // Pin to a specific Skill version, or null to mean "latest at job-creation time"
+  version  Int?
+  ordering Int    @default(0)
+
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  skill Skill @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@id([agentId, skillId])
+}
+
+// Workflow = parent; WorkflowVersion holds the actual DAG.
+// Workflows are versioned so a Job can pin to a specific graph forever.
+model Workflow {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  displayName String
+  description String?
+  authorId    String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  author   User?             @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  versions WorkflowVersion[]
+  jobs     Job[]
+}
+
+model WorkflowVersion {
+  id         String   @id @default(cuid())
+  workflowId String
+  version    Int
+  // Shape: { nodes: WorkflowNode[], edges: WorkflowEdge[], defaultPolicyId: string }
+  graph      Json
+  changelog  String?
+  createdAt  DateTime @default(now())
+
+  workflow Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  jobs     Job[]
+
+  @@unique([workflowId, version])
+}
+
+// =========================================================
+// Runtime — Job, Task, RunEvent, ActorMessage
+// =========================================================
+
+model Job {
+  id                String    @id @default(cuid())
+  workflowId        String
+  workflowVersionId String
+  status            JobStatus @default(QUEUED)
+  policySnapshotId  String
+  inputs            Json // { [channelName]: value }
+  // Running rollups; updated atomically by post-flight accounting in worker
+  totalsTokensIn    BigInt    @default(0)
+  totalsTokensOut   BigInt    @default(0)
+  totalsUsdCost     Decimal   @default(0) @db.Decimal(12, 6)
+  startedAt         DateTime?
+  finishedAt        DateTime?
+  startedById       String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  workflow        Workflow        @relation(fields: [workflowId], references: [id])
+  workflowVersion WorkflowVersion @relation(fields: [workflowVersionId], references: [id])
+  policySnapshot  PolicySnapshot  @relation(fields: [policySnapshotId], references: [id])
+  startedBy       User?           @relation(fields: [startedById], references: [id], onDelete: SetNull)
+
+  tasks         Task[]
+  events        RunEvent[]
+  actorMessages ActorMessage[]
+
+  @@index([status])
+  @@index([startedById])
+  @@index([createdAt])
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  PAUSED
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+// One node attempt within a job. Identity = (jobId, nodeId, attempt).
+// `inputDigest` is sha256 of canonicalized inputs — the idempotency key for resume.
+model Task {
+  id             String     @id @default(cuid())
+  jobId          String
+  nodeId         String // stable id within the WorkflowVersion's graph
+  attempt        Int
+  status         TaskStatus @default(PENDING)
+  inputDigest    String // sha256 hex of canonicalized inputs
+  outputRef      String? // pointer into object store (local FS path or S3 key)
+  outputBytes    Int?
+  outputSha256   String?
+  startedAt      DateTime?
+  finishedAt     DateTime?
+  workerId       String?
+  heartbeatAt    DateTime? // for stuck-worker detection (>90s = stuck)
+  errorCode      String?
+  errorMessage   String?    @db.Text
+  errorRetryable Boolean?
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, nodeId, attempt])
+  @@index([jobId, status])
+  @@index([status, heartbeatAt]) // JobReconciler scans here for stuck tasks
+  @@index([inputDigest]) // for cross-job memoization (post-v0)
+}
+
+enum TaskStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+  SKIPPED
+}
+
+// Append-only event log; powers SSE live streaming and replay debug.
+// `body` shape is discriminated by `kind` (see RunEvent in @agent-platform/core).
+model RunEvent {
+  id    BigInt   @id @default(autoincrement())
+  jobId String
+  ts    DateTime @default(now())
+  kind  String
+  body  Json
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId, id])
+  @@index([kind])
+}
+
+// Reserved for v0.2 — typed messages between agents inside a "loop" node.
+model ActorMessage {
+  id         BigInt   @id @default(autoincrement())
+  jobId      String
+  loopNodeId String
+  fromAgent  String
+  toAgent    String
+  turn       Int
+  payload    Json
+  createdAt  DateTime @default(now())
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId, loopNodeId, turn])
+}

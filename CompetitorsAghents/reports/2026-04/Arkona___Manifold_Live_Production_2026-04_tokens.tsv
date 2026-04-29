@@ -1,0 +1,8 @@
+stage	agent	input	output	cache_create	cache_read	total	cost_usd
+research_codex	codex	0	0	0	0	397847	0
+research_claude	claude	6410	75664	216527	2279048	2577649	5.09907425
+qc_codex_on_claude	codex	0	0	0	0	142697	0
+qc_claude_on_codex	claude	1302	18173	139788	726784	886047	1.928519
+revise_codex	codex	0	0	0	0	331860	0
+revise_claude	claude	6	9549	30990	16240	56785	0.4474775
+merge_codex	codex	0	0	0	0	249107	0

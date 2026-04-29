@@ -1,0 +1,33 @@
+{
+  "name": "@agent-platform/web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -p 3000",
+    "build": "next build",
+    "start": "next start -p 3000",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@agent-platform/core": "workspace:*",
+    "@agent-platform/db": "workspace:*",
+    "@agent-platform/policy": "workspace:*",
+    "next": "^15.0.0",
+    "next-auth": "5.0.0-beta.25",
+    "@auth/prisma-adapter": "^2.7.0",
+    "react": "^18.3.0",
+    "react-dom": "^18.3.0",
+    "bcrypt": "^5.1.1",
+    "zod": "^3.23.0"
+  },
+  "devDependencies": {
+    "@types/bcrypt": "^5.0.2",
+    "@types/node": "^22.0.0",
+    "@types/react": "^18.3.0",
+    "@types/react-dom": "^18.3.0",
+    "eslint": "^9.0.0",
+    "eslint-config-next": "^15.0.0",
+    "typescript": "^5.5.0"
+  }
+}
